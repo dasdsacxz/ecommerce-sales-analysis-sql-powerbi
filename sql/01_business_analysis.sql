@@ -1,10 +1,19 @@
+/*
+    01_business_analysis.sql
+    Zapytania analityczne na modelu relacyjnym (dbo.Sales, dbo.Customers, dbo.Products).
+    Środowisko: Microsoft SQL Server (T-SQL).
+    Wszystkie polecenia zakończone średnikiem — plik można uruchomić w całości naraz.
+*/
 
--- 1. Wartość zamówień i ich liczba według kategorii
+-- 1. Wartość zamówień, liczba zamówień i AOV według kategorii
 SELECT
     p.Category,
     SUM(s.Total_Amount) AS Total_Revenue,
     COUNT(DISTINCT s.Order_ID) AS Orders,
-        SUM(s.Total_Amount) / COUNT(DISTINCT s.Order_ID) AS AOV
+    CAST(
+        SUM(s.Total_Amount) / NULLIF(COUNT(DISTINCT s.Order_ID), 0)
+        AS DECIMAL(14,2)
+    ) AS AOV
 FROM dbo.Sales s
 JOIN dbo.Products p ON p.Product_ID = s.Product_ID
 GROUP BY p.Category
@@ -16,11 +25,11 @@ SELECT TOP (10)
     c.Customer_Name,
     c.Customer_Tier,
     COUNT(DISTINCT s.Order_ID) AS Orders,
-    SUM(s.total_amount) AS laczna_kwota_zakupow
+    SUM(s.Total_Amount) AS Total_Revenue
 FROM dbo.Customers c
 JOIN dbo.Sales s ON s.Customer_ID = c.Customer_ID
 GROUP BY c.Customer_ID, c.Customer_Name, c.Customer_Tier
-ORDER BY laczna_kwota_zakupow DESC;
+ORDER BY Total_Revenue DESC;
 
 -- 3. Wartość zamówień według segmentu klienta
 SELECT
@@ -51,66 +60,122 @@ SELECT
     END AS Coupon,
     COUNT(DISTINCT s.Order_ID) AS Orders,
     SUM(s.Total_Amount) AS Total_Revenue,
-        SUM(s.Total_Amount)
-        / NULLIF(COUNT(DISTINCT s.Order_ID), 0)AS AOV
+    CAST(
+        SUM(s.Total_Amount) / NULLIF(COUNT(DISTINCT s.Order_ID), 0)
+        AS DECIMAL(14,2)
+    ) AS AOV
 FROM dbo.Sales s
-GROUP BY CASE
-    WHEN s.Coupon_Code IS NULL OR LTRIM(RTRIM(s.Coupon_Code)) = ''
-        THEN '(bez kuponu)'
-    ELSE s.Coupon_Code
-END
+GROUP BY
+    CASE
+        WHEN s.Coupon_Code IS NULL OR LTRIM(RTRIM(s.Coupon_Code)) = ''
+            THEN '(bez kuponu)'
+        ELSE s.Coupon_Code
+    END
 ORDER BY Orders DESC;
 
--- 6. Ranking klientów wewnątrz stanów (funkcja okienkowa RANK)
-WITH ranking AS (
-SELECT c.customer_id,
-c.customer_name,
-SUM(s.total_amount) AS suma_wydatkow,
-c.state,
-RANK() OVER (PARTITION BY c.state ORDER BY SUM(total_amount) DESC) AS ranking
-FROM customers c
-JOIN sales s ON c.customer_id = s.customer_id
-GROUP BY c.customer_id, c.customer_name, c.state)
-SELECT customer_id, customer_name, suma_wydatkow, ranking, state
-FROM ranking
+-- 6. TOP 5 klientów wewnątrz każdego stanu (funkcja okienkowa RANK)
+WITH StateRanking AS (
+    SELECT
+        c.State,
+        c.Customer_ID,
+        c.Customer_Name,
+        SUM(s.Total_Amount) AS Total_Revenue,
+        RANK() OVER (
+            PARTITION BY c.State
+            ORDER BY SUM(s.Total_Amount) DESC
+        ) AS State_Rank
+    FROM dbo.Customers c
+    JOIN dbo.Sales s ON s.Customer_ID = c.Customer_ID
+    GROUP BY c.State, c.Customer_ID, c.Customer_Name
+)
+SELECT
+    State,
+    State_Rank,
+    Customer_ID,
+    Customer_Name,
+    Total_Revenue
+FROM StateRanking
+WHERE State_Rank <= 5
+ORDER BY State, State_Rank, Total_Revenue DESC;
 
--- 7. Data pierwszego zamówienia klienta - liczba klientów według miesiąca
+-- 7. Data pierwszego zamówienia klienta — liczba klientów według miesiąca
 --    To data pierwszego zamówienia W OBRĘBIE danych, nie pewny początek relacji.
-SELECT MONTH(pierwsza_data) AS miesiac, YEAR(pierwsza_data) AS rok, COUNT(customer_id) AS nowi_klienci
+SELECT
+    YEAR(First_Order_Date) AS First_Order_Year,
+    MONTH(First_Order_Date) AS First_Order_Month,
+    COUNT(Customer_ID) AS New_Customers
 FROM (
-    SELECT customer_id, MIN(order_date) AS pierwsza_data
-    FROM sales
-    GROUP BY customer_id
-) AS pierwsze_zamowienia
-GROUP BY MONTH(pierwsza_data), YEAR(pierwsza_data)
-ORDER BY rok, miesiac
+    SELECT
+        Customer_ID,
+        MIN(Order_Date) AS First_Order_Date
+    FROM dbo.Sales
+    GROUP BY Customer_ID
+) AS FirstOrders
+GROUP BY YEAR(First_Order_Date), MONTH(First_Order_Date)
+ORDER BY First_Order_Year, First_Order_Month;
 
---8. MoM Growth - Zmiana procentowa przychodu miesiąc do miesiąca
-
-WITH przychodmiesieczny AS (
-SELECT DATEFROMPARTS(YEAR(order_date), MONTH(order_date), 1) AS miesiac, SUM(total_amount) AS przychod
-FROM sales
-GROUP BY DATEFROMPARTS(YEAR(order_date), MONTH(order_date), 1)),
-zmianaprzychodu AS (
-SELECT miesiac, przychod,
-LAG(przychod) OVER (ORDER BY miesiac) AS poprzednimiesiac,
-(przychod - LAG(przychod) OVER (ORDER BY miesiac)) * 100.0 / NULLIF(LAG(przychod) OVER (ORDER BY miesiac), 0) AS zmianaprocentowa
-FROM przychodmiesieczny)
-SELECT miesiac, przychod, zmianaprocentowa
-FROM zmianaprzychodu
-
--- 9. Średnia ocena produktów od najniższej do najwyższej
-WITH sredniaocena AS (
-SELECT p.product_id, p.product_name, AVG(s.rating) AS srednia_ocena, p.category
-FROM products p 
-JOIN sales s ON p.product_id = s.product_id
-GROUP BY p.product_id, p.product_name, p.category
+-- 8. MoM Growth — zmiana procentowa przychodu miesiąc do miesiąca
+--    Sprawdzenie ciągłości miesięcy (DATEDIFF = 1) oraz jednokrotne wyliczenie LAG().
+WITH MonthlyRevenue AS (
+    SELECT
+        DATEFROMPARTS(YEAR(Order_Date), MONTH(Order_Date), 1) AS Month_Start,
+        SUM(Total_Amount) AS Revenue
+    FROM dbo.Sales
+    GROUP BY DATEFROMPARTS(YEAR(Order_Date), MONTH(Order_Date), 1)
+),
+PreviousMonth AS (
+    SELECT
+        Month_Start,
+        Revenue,
+        LAG(Month_Start) OVER (ORDER BY Month_Start) AS Previous_Month_Start,
+        LAG(Revenue) OVER (ORDER BY Month_Start) AS Previous_Revenue
+    FROM MonthlyRevenue
 )
-SELECT so.product_id, so.product_name, so.srednia_ocena
-FROM sredniaocena so
-WHERE so.srednia_ocena < (
-    SELECT AVG(so2.srednia_ocena)
-    FROM sredniaocena so2
-    WHERE so2.category = so.category 
+SELECT
+    Month_Start,
+    Revenue,
+    Previous_Revenue,
+    CASE
+        WHEN DATEDIFF(MONTH, Previous_Month_Start, Month_Start) = 1
+            THEN CAST(
+                100.0 * (Revenue - Previous_Revenue) / NULLIF(Previous_Revenue, 0)
+                AS DECIMAL(10,2)
+            )
+    END AS MoM_Percent
+FROM PreviousMonth
+ORDER BY Month_Start;
+
+-- 9. Produkty ze średnią oceną poniżej średniej ważonej swojej kategorii (min. 10 ocen)
+WITH ProductRatings AS (
+    SELECT
+        p.Product_ID,
+        p.Product_Name,
+        p.Category,
+        COUNT(s.Rating) AS Rating_Count,
+        CAST(AVG(1.0 * s.Rating) AS DECIMAL(4,2)) AS Avg_Product_Rating
+    FROM dbo.Products p
+    JOIN dbo.Sales s ON s.Product_ID = p.Product_ID
+    WHERE s.Rating IS NOT NULL
+    GROUP BY p.Product_ID, p.Product_Name, p.Category
+    HAVING COUNT(s.Rating) >= 10
+),
+CategoryRatings AS (
+    SELECT
+        p.Category,
+        CAST(AVG(1.0 * s.Rating) AS DECIMAL(4,2)) AS Avg_Category_Rating
+    FROM dbo.Products p
+    JOIN dbo.Sales s ON s.Product_ID = p.Product_ID
+    WHERE s.Rating IS NOT NULL
+    GROUP BY p.Category
 )
-ORDER BY so.srednia_ocena;
+SELECT
+    pr.Product_ID,
+    pr.Product_Name,
+    pr.Category,
+    pr.Rating_Count,
+    pr.Avg_Product_Rating,
+    cr.Avg_Category_Rating
+FROM ProductRatings pr
+JOIN CategoryRatings cr ON cr.Category = pr.Category
+WHERE pr.Avg_Product_Rating < cr.Avg_Category_Rating
+ORDER BY pr.Avg_Product_Rating ASC, pr.Rating_Count DESC;

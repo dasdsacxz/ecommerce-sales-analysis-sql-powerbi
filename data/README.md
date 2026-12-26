@@ -6,4 +6,4 @@ Pliki: `sales.csv`, `customers.csv`, `products.csv`. Wielkości źródła: 250 0
 
 Surowych CSV nie zamieszczono w repozytorium — pobierz je bezpośrednio ze strony źródłowej i sprawdź aktualne warunki użycia. Zbiór ma charakter syntetyczny, a zawarte w nim dane o klientach nie reprezentują rzeczywistych kontrahentów.
 
-**Schemat:** `Sales` (fakty) — relacje po `Customer_ID` i `Product_ID` do `Customers` i `Products`.
+**Schemat gwiazdy:** `Sales` (fakty) — relacje `1:*` po `Customer_ID`, `Product_ID` i `Order_Date` do wymiarów `Customers`, `Products` oraz `Calendar`.

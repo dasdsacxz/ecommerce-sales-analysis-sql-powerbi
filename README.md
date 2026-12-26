@@ -34,30 +34,32 @@ Zbudować czytelny dashboard wspierający analizę wyników sprzedaży i odpowie
 ## Model danych
 
 ```text
-Customers (40 000 wierszy)                 Products (2 000 wierszy)
- PK Customer_ID                              PK Product_ID
-           | 1                                    | 1
-           |                                      |
-           | *                                    | *
-           +------------- Sales ------------------+
-                        (250 000 wierszy)
-                        PK Order_ID
-                        FK Customer_ID
-                        FK Product_ID
+Customers (40 000 wierszy)     Calendar (760 dni)     Products (2 000 wierszy)
+ PK Customer_ID                 PK Date                PK Product_ID
+       | 1                        | 1                        | 1
+       |                          |                          |
+       | *                        | *                        | *
+       +--------------------------+--------------------------+
+                                  |
+                         Sales (250 000 wierszy)
+                         PK Order_ID
+                         FK Customer_ID
+                         FK Product_ID
+                         FK Order_Date
 ```
 
-Tabela faktów **Sales** łączy się relacjami **1:* (jeden do wielu)** z wymiarami **Customers** i **Products**. Jeden wiersz `Sales` reprezentuje jedno zamówienie powiązane z jednym produktem i klientem w tym zbiorze.
+Tabela faktów **Sales** łączy się relacjami **1:* (jeden do wielu)** z trzema wymiarami: **Customers**, **Products** oraz **Calendar** (zakres 01.06.2024–30.06.2026). Jeden wiersz `Sales` reprezentuje jedno zamówienie powiązane z jednym klientem, produktem i datą zamówienia.
 
 ## Przebieg analizy
 
-1. Import `sales.csv`, `customers.csv`, `products.csv` do tabel stagingowych SQL Server.
-2. Kontrola liczby rekordów, unikalności identyfikatorów, powiązań FK, typów, braków i nietypowych wartości.
-3. Przeniesienie oczyszczonych danych do modelu relacyjnego z tabelami `dbo.Sales`, `dbo.Customers`, `dbo.Products`.
-4. Budowa modelu oraz interaktywnego dashboardu w Power BI.
-5. Niezależne przeliczenie przychodu, liczby zamówień, aktywnych klientów, AOV i trendu MoM w T-SQL.
+1. Utworzenie tabel stagingowych i import `customers.csv`, `products.csv`, `sales.csv` w SQL Server (`sql/00_schema_and_load.sql`).
+2. Kontrola liczby rekordów, unikalności identyfikatorów, powiązań FK, nieaktywnych klientów, konwersji typów, braków (`Rating`), zakresów wartości oraz nietypowych rekordów (`sql/00_data_quality_checks.sql`).
+3. Przeniesienie oczyszczonych danych do modelu gwiazdy: `dbo.Customers`, `dbo.Products`, `dbo.Calendar` i `dbo.Sales` wraz z kluczami `PK`/`FK` i indeksami.
+4. Budowa modelu oraz interaktywnego dashboardu w Power BI (`powerbi/ecommerce-sales-dashboard.pbix`).
+5. Niezależne przeliczenie przychodu, liczby zamówień, aktywnych klientów, AOV i trendu MoM w T-SQL (`sql/02_powerbi_validation.sql`).
 6. Interpretacja wyników z rozdzieleniem **faktów** od **hipotez do dalszej weryfikacji**.
 
-**Kontrola jakości:** nie stwierdzono duplikatów kluczy głównych ani niedopasowanych powiązań w kluczowych tabelach. Kolumna `Rating` ma **129 970 pustych wartości (52,0% zamówień)**. W `Total_Amount` jest **5 rekordów ujemnych**, wszystkie z kuponem `DIWALI100`. W modelu jest 40 000 klientów, lecz 86 nie ma zamówienia w badanym okresie.
+**Kontrola jakości:** nie stwierdzono duplikatów kluczy głównych, niedopasowanych powiązań FK ani błędów reguł biznesowych (`Delivery_Date < Order_Date`, ujemnych ilości/cen, rabatów poza `0–100%` czy ocen poza `1–5`). Kolumna `Rating` ma **129 970 pustych wartości (52,0% zamówień)**. W `Total_Amount` jest **5 rekordów ujemnych**, wszystkie z kuponem `DIWALI100`. W modelu jest 40 000 klientów, lecz 86 nie ma zamówienia w badanym okresie.
 
 ## Najważniejsze wnioski
 
@@ -73,11 +75,12 @@ Szczegółowe wyliczenia, wykresy oraz ograniczenia interpretacji znajdują się
 
 ## Walidacja SQL ↔ Power BI
 
-W zapytaniach walidacyjnych porównuję te same **daty, statusy zamówień i definicje miar**. Przychód i AOV zgadzają się do dwóch miejsc po przecinku, a liczby zamówień i klientów są identyczne. Trend MoM w SQL jest liczony z miesięcznych agregatów za pomocą `LAG()`.
+W zapytaniach walidacyjnych porównuję te same **daty, statusy zamówień i definicje miar**. Przychód i AOV zgadzają się do dwóch miejsc po przecinku, a liczby zamówień i klientów są identyczne. Trend MoM w SQL jest liczony z miesięcznych agregatów za pomocą `LAG()` z kontrolą ciągłości miesięcy (`DATEDIFF`).
 
 Przykład kontroli: **maj 2026 — 235 484 942,44**, **czerwiec 2026 — 235 684 585,33**, co daje ok. **+0,08% MoM**.
 
-- [Kontrole danych stagingowych](sql/00_data_quality_checks.sql)
+- [Schemat bazy i import CSV (DDL + load)](sql/00_schema_and_load.sql)
+- [Kontrole jakości danych stagingowych](sql/00_data_quality_checks.sql)
 - [Zapytania biznesowe](sql/01_business_analysis.sql)
 - [Walidacja KPI i MoM](sql/02_powerbi_validation.sql)
 
@@ -91,10 +94,12 @@ ecommerce-sales-analysis-sql-powerbi/
 ├── data/
 │   └── README.md
 ├── powerbi/
-│   └── README.md
+│   ├── README.md
+│   └── ecommerce-sales-dashboard.pbix
 ├── reports/
 │   └── ecommerce_portfolio_report.pdf
 └── sql/
+    ├── 00_schema_and_load.sql
     ├── 00_data_quality_checks.sql
     ├── 01_business_analysis.sql
     ├── 02_powerbi_validation.sql
@@ -103,13 +108,13 @@ ecommerce-sales-analysis-sql-powerbi/
 
 ## Jak odtworzyć analizy
 
-1. Pobierz od autora danych na **Kaggle** zbiór *Indian E-Commerce Sales Analytics Dataset* (Jatin Khandelwal); źródłowe pliki to `sales.csv`, `customers.csv`, `products.csv`.
-2. W SQL Server zaimportuj CSV do tabel stagingowych, a następnie przygotuj docelowe tabele z właściwymi typami i kluczami według schematu powyżej. **Skrypty tworzenia i pełnego importu bazy nie są dołączone** — repozytorium zawiera zapytania kontrolne i analityczne, a nie gotowy automatyczny pipeline instalacyjny.
-3. Uruchom kontrolę danych `sql/00_data_quality_checks.sql` na tabelach stagingowych.
-4. Po utworzeniu tabel `dbo.Sales`, `dbo.Customers` i `dbo.Products` uruchom pozostałe zapytania.
+1. Pobierz z **Kaggle** zbiór *Indian E-Commerce Sales Analytics Dataset* (Jatin Khandelwal); źródłowe pliki to `sales.csv`, `customers.csv`, `products.csv`.
+2. W SQL Server utwórz pustą bazę danych, ustaw zmienną `@DataDir` w [`sql/00_schema_and_load.sql`](sql/00_schema_and_load.sql) na katalog z plikami CSV i uruchom skrypt — utworzy on tabele stagingowe, zaimportuje dane oraz zasili docelowy model gwiazdy (`dbo.Customers`, `dbo.Products`, `dbo.Calendar`, `dbo.Sales`).
+3. Uruchom kontrole jakości danych w [`sql/00_data_quality_checks.sql`](sql/00_data_quality_checks.sql) na tabelach stagingowych.
+4. Uruchom analizę biznesową [`sql/01_business_analysis.sql`](sql/01_business_analysis.sql) oraz walidację KPI [`sql/02_powerbi_validation.sql`](sql/02_powerbi_validation.sql).
 5. Porównaj rezultaty z definicjami KPI i z raportem PDF.
 
-**Power BI:** plik źródłowy raportu jest w katalogu [`powerbi/`](powerbi/), a zrzut dashboardu w `assets/dashboard.png`. Otwórz plik `.pbix` w Power BI Desktop, żeby zobaczyć model danych, miary DAX i interakcje.
+**Power BI:** plik źródłowy raportu znajduje się w [`powerbi/ecommerce-sales-dashboard.pbix`](powerbi/ecommerce-sales-dashboard.pbix), a zrzut dashboardu w [`assets/dashboard.png`](assets/dashboard.png). Otwórz plik `.pbix` w Power BI Desktop, żeby zobaczyć model danych, miary DAX i interakcje.
 
 ## Źródło i ograniczenia
 
@@ -117,7 +122,7 @@ ecommerce-sales-analysis-sql-powerbi/
 - Dataset i materiały analityczne nie są rzeczywistym raportowaniem sklepu ani podstawą wnioskowania przyczynowego.
 - Brakujące oceny i ujemne zamówienia wymagają ostrożności przy interpretacji.
 - Nie dołączam surowych CSV ani danych kontaktowych klientów; należy je pobrać samodzielnie z oryginalnego źródła.
-- SQL oparto na oryginalnych zapytaniach projektowych oraz logice walidacji opisanej w raporcie; kod uporządkowano do publikacji.
+- Wszystkie skrypty T-SQL zostały przetestowane end-to-end w Microsoft SQL Server 2022 na pełnym zbiorze 250 000 zamówień, a wyniki walidacji są zgodne z raportem PDF i dashboardem Power BI.
 
 ---
 *Projekt portfolio: SQL Server + Power BI • Junior Data Analyst*
